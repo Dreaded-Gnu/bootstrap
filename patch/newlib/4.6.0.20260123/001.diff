@@ -200,10 +200,10 @@ index 000000000..a8f0f84e9
 +}
 diff --git libgloss/arm/bolthur-system-call.h libgloss/arm/bolthur-system-call.h
 new file mode 100644
-index 000000000..3c3493a47
+index 000000000..8aa831425
 --- /dev/null
 +++ libgloss/arm/bolthur-system-call.h
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,63 @@
 +
 +/**
 + * Bolthur system call numbers for the ARM processor.
@@ -224,6 +224,7 @@ index 000000000..3c3493a47
 +#define SYSTEM_CALL_syscall_process_replace 5
 +#define SYSTEM_CALL_syscall_process_parent_by_id 6
 +#define SYSTEM_CALL_syscall_process_exist 7
++#define SYSTEM_CALL_syscall_process_halt 8
 +
 +#define SYSTEM_CALL_syscall_thread_create 11
 +#define SYSTEM_CALL_syscall_thread_exit 12
@@ -246,6 +247,7 @@ index 000000000..3c3493a47
 +#define SYSTEM_CALL_syscall_rpc_end 36
 +#define SYSTEM_CALL_syscall_rpc_wait_for_ready 37
 +#define SYSTEM_CALL_syscall_rpc_cleanup 38
++#define SYSTEM_CALL_syscall_rpc_mailbox_size 39
 +
 +#define SYSTEM_CALL_syscall_interrupt_acquire 40
 +#define SYSTEM_CALL_syscall_interrupt_release 41
@@ -267,10 +269,10 @@ index 000000000..3c3493a47
 +#endif /* _LIBGLOSS_ARM_BOLTHUR_SYSTEM_CALL_H */
 diff --git libgloss/arm/bolthur-system-call0.S libgloss/arm/bolthur-system-call0.S
 new file mode 100644
-index 000000000..52e3a2bef
+index 000000000..0fc6929d7
 --- /dev/null
 +++ libgloss/arm/bolthur-system-call0.S
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,100 @@
 +
 +/**
 + * Bolthur system call numbers for the ARM processor.
@@ -314,6 +316,7 @@ index 000000000..52e3a2bef
 +SYSTEM_CALL( syscall_process_replace )
 +SYSTEM_CALL( syscall_process_parent_by_id )
 +SYSTEM_CALL( syscall_process_exist )
++SYSTEM_CALL( syscall_process_halt )
 +
 +SYSTEM_CALL( syscall_thread_create )
 +SYSTEM_CALL( syscall_thread_exit )
@@ -357,6 +360,7 @@ index 000000000..52e3a2bef
 +SYSTEM_CALL( syscall_rpc_end )
 +SYSTEM_CALL( syscall_rpc_wait_for_ready )
 +SYSTEM_CALL( syscall_rpc_cleanup )
++SYSTEM_CALL( syscall_rpc_mailbox_size )
 +
 +SYSTEM_CALL( syscall_interrupt_acquire )
 +SYSTEM_CALL( syscall_interrupt_release )
@@ -7480,7 +7484,7 @@ index 000000000..2540c9042
 +}
 diff --git newlib/libc/sys/bolthur/rpc/rpc-data.c newlib/libc/sys/bolthur/rpc/rpc-data.c
 new file mode 100644
-index 000000000..f29e9840a
+index 000000000..17a05bb29
 --- /dev/null
 +++ newlib/libc/sys/bolthur/rpc/rpc-data.c
 @@ -0,0 +1,140 @@
@@ -7553,7 +7557,7 @@ index 000000000..f29e9840a
 +  }
 +  // loop through mailbox to find entry
 +  auto entry = ( rpc_mailbox_entry_t* )_bolthur_mailbox_address;
-+  const uintptr_t mailbox_end_address = _bolthur_mailbox_address + 0x1000;
++  const uintptr_t mailbox_end_address = _bolthur_mailbox_address + _syscall_rpc_mailbox_size();
 +  rpc_mailbox_entry_t* found = nullptr;
 +  // loop while entry id is not matching
 +  while ( ( uintptr_t )entry + sizeof( rpc_mailbox_entry_t ) < mailbox_end_address ) {
@@ -10080,10 +10084,10 @@ index 000000000..7dafe5448
 +#endif
 diff --git newlib/libc/sys/bolthur/sys/bolthur/syscall.h newlib/libc/sys/bolthur/sys/bolthur/syscall.h
 new file mode 100644
-index 000000000..548dd9766
+index 000000000..86e5eee79
 --- /dev/null
 +++ newlib/libc/sys/bolthur/sys/bolthur/syscall.h
-@@ -0,0 +1,396 @@
+@@ -0,0 +1,412 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -10181,6 +10185,16 @@ index 000000000..548dd9766
 + * @exception EINVAL invalid process has been provided
 + */
 +extern bool _syscall_process_exist( pid_t process );
++
++/**
++ * @fn bool _syscall_process_halt(void)
++ * @brief Halt cpu
++ *
++ * @return 0 on success existing
++ *
++ * @exception EINVAL process is not allowed to call halt
++ */
++extern int _syscall_process_halt( void );
 +
 +/**
 + * @fn pid_t _syscall_thread_create(uintptr_t, void*)
@@ -10390,6 +10404,12 @@ index 000000000..548dd9766
 +extern void _syscall_rpc_cleanup( void );
 +
 +/**
++ * @fn size_t _syscall_rpc_mailbox_size(void)
++ * @brief Get rpc mailbox size
++ */
++extern size_t _syscall_rpc_mailbox_size( void );
++
++/**
 + * @fn void _syscall_interrupt_acquire(uint8_t)
 + * @brief Register process for interrupt number as handler
 + *
@@ -10482,7 +10502,7 @@ index 000000000..548dd9766
 +#endif
 diff --git newlib/libc/sys/bolthur/sys/bolthur/vfs.h newlib/libc/sys/bolthur/sys/bolthur/vfs.h
 new file mode 100644
-index 000000000..f0674fb36
+index 000000000..3d49099e9
 --- /dev/null
 +++ newlib/libc/sys/bolthur/sys/bolthur/vfs.h
 @@ -0,0 +1,248 @@
@@ -10555,7 +10575,7 @@ index 000000000..f0674fb36
 +  size_t len;
 +  off_t offset;
 +  char file_path[ PATH_MAX ];
-+  size_t shm_id; // shared memory id for bigger read requests
++  uint64_t shm_id; // shared memory id for bigger read requests
 +  pid_t target_process; // filled internally
 +  pid_t origin; // filled internally
 +} vfs_read_request_t;
@@ -10570,7 +10590,7 @@ index 000000000..f0674fb36
 +  off_t offset;
 +  // Necessary for inner requests to pass file paths to handling processes
 +  char file_path[ PATH_MAX ];
-+  size_t shm_id; // shared memory id for bigger write requests
++  uint64_t shm_id; // shared memory id for bigger write requests
 +  pid_t target_process; // filled internally
 +  pid_t origin; // filled internally
 +} vfs_write_request_t;
