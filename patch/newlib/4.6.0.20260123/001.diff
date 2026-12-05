@@ -200,10 +200,10 @@ index 000000000..a8f0f84e9
 +}
 diff --git libgloss/arm/bolthur-system-call.h libgloss/arm/bolthur-system-call.h
 new file mode 100644
-index 000000000..8aa831425
+index 000000000..2ba400f4b
 --- /dev/null
 +++ libgloss/arm/bolthur-system-call.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,65 @@
 +
 +/**
 + * Bolthur system call numbers for the ARM processor.
@@ -229,6 +229,7 @@ index 000000000..8aa831425
 +#define SYSTEM_CALL_syscall_thread_create 11
 +#define SYSTEM_CALL_syscall_thread_exit 12
 +#define SYSTEM_CALL_syscall_thread_id 13
++#define SYSTEM_CALL_syscall_thread_nice_level 14
 +
 +#define SYSTEM_CALL_syscall_memory_acquire 21
 +#define SYSTEM_CALL_syscall_memory_release 22
@@ -252,6 +253,7 @@ index 000000000..8aa831425
 +#define SYSTEM_CALL_syscall_interrupt_acquire 40
 +#define SYSTEM_CALL_syscall_interrupt_release 41
 +#define SYSTEM_CALL_syscall_interrupt_handled 42
++#define SYSTEM_CALL_syscall_interrupt_mask 43
 +
 +#define SYSTEM_CALL_syscall_timer_tick_count 51
 +#define SYSTEM_CALL_syscall_timer_frequency 52
@@ -269,10 +271,10 @@ index 000000000..8aa831425
 +#endif /* _LIBGLOSS_ARM_BOLTHUR_SYSTEM_CALL_H */
 diff --git libgloss/arm/bolthur-system-call0.S libgloss/arm/bolthur-system-call0.S
 new file mode 100644
-index 000000000..0fc6929d7
+index 000000000..d47cbb416
 --- /dev/null
 +++ libgloss/arm/bolthur-system-call0.S
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,102 @@
 +
 +/**
 + * Bolthur system call numbers for the ARM processor.
@@ -321,6 +323,7 @@ index 000000000..0fc6929d7
 +SYSTEM_CALL( syscall_thread_create )
 +SYSTEM_CALL( syscall_thread_exit )
 +SYSTEM_CALL( syscall_thread_id )
++SYSTEM_CALL( syscall_thread_nice_level )
 +
 +SYSTEM_CALL( syscall_memory_acquire )
 +SYSTEM_CALL( syscall_memory_release )
@@ -365,6 +368,7 @@ index 000000000..0fc6929d7
 +SYSTEM_CALL( syscall_interrupt_acquire )
 +SYSTEM_CALL( syscall_interrupt_release )
 +SYSTEM_CALL( syscall_interrupt_handled )
++SYSTEM_CALL( syscall_interrupt_mask )
 +
 +SYSTEM_CALL_RET64( syscall_timer_tick_count )
 +SYSTEM_CALL( syscall_timer_frequency )
@@ -490,7 +494,7 @@ index 00088b6c3..f0cff0883 100644
  	  for i in $(srcdir)/libc/sys/$(sys_dir)/bits/*.h; do \
  	    if [ -f $$i ]; then \
 diff --git newlib/configure.host newlib/configure.host
-index 960cca215..048afd25a 100644
+index 960cca215..79eb5e783 100644
 --- newlib/configure.host
 +++ newlib/configure.host
 @@ -199,9 +199,9 @@ case "${host_cpu}" in
@@ -546,8 +550,8 @@ index 960cca215..048afd25a 100644
 +	newlib_cflags="${newlib_cflags} -DSIGNAL_PROVIDED -DMALLOC_PROVIDED -D_COMPILING_NEWLIB"
 +	# dirname and base name are defined by bolthur sys
 +	newlib_cflags="${newlib_cflags} -DHAVE_FCNTL -DHAVE_NANOSLEEP"
-+	newlib_cflags="${newlib_cflags} -DHAVE_ISATTY -DHAVE_EXECVE -DABORT_MESSAGE -DUSE_DL_PREFIX"
-+	newlib_cflags="${newlib_cflags} -DHAVE_ASSERT_FUNC"
++	newlib_cflags="${newlib_cflags} -DHAVE_ISATTY -DHAVE_EXECVE -DUSE_DL_PREFIX"
++	newlib_cflags="${newlib_cflags} -DHAVE_ASSERT_FUNC -DABORT_PROVIDED"
 +	#newlib_cflags="${newlib_cflags} -Werror"
 +	newlib_cflags="${newlib_cflags} -Wall -fPIC"
 +	# necessary for size down
@@ -954,10 +958,10 @@ index 9f8758934..68adcab4f 100644
 +endif
 diff --git newlib/libc/sys/bolthur/Makefile.inc newlib/libc/sys/bolthur/Makefile.inc
 new file mode 100644
-index 000000000..cb6e1147d
+index 000000000..e7bf39b0d
 --- /dev/null
 +++ newlib/libc/sys/bolthur/Makefile.inc
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,119 @@
 +
 +if HAVE_LIBC_MACHINE_ARM
 +libc_a_SOURCES += %D%/machine/arm/dl-lookup.c
@@ -990,6 +994,7 @@ index 000000000..cb6e1147d
 +  %D%/mq/mq-send.c \
 +  %D%/mq/mq-setattr.c \
 +  %D%/mq/mq-unlink.c \
++  %D%/posix/nice.c \
 +  %D%/rpc/rpc-async.c \
 +  %D%/rpc/rpc-bind.c \
 +  %D%/rpc/rpc-default.c \
@@ -1050,6 +1055,7 @@ index 000000000..cb6e1147d
 +  %D%/_misc.c \
 +  %D%/access.c \
 +  %D%/alarm.c \
++  %D%/bolthur-abort.c \
 +  %D%/bolthur-assert.c \
 +  %D%/chmod.c \
 +  %D%/chown.c \
@@ -1167,6 +1173,37 @@ index 000000000..f8efe775e
 +
 +__weak_symbol unsigned int alarm( unsigned int seconds ) {
 +  return 0;
++}
+diff --git newlib/libc/sys/bolthur/bolthur-abort.c newlib/libc/sys/bolthur/bolthur-abort.c
+new file mode 100644
+index 000000000..5387a131e
+--- /dev/null
++++ newlib/libc/sys/bolthur/bolthur-abort.c
+@@ -0,0 +1,25 @@
++
++/**
++ * Written by Christian Freitag <cfreitag.cf@googlemail.com>
++ * Copyright 2020 - 2025 (c) Christian Freitag
++ *
++ * Permission to use, copy, modify, and distribute this software
++ * is freely granted, provided that this notice is preserved.
++ */
++
++#include <stdlib.h>
++#include <unistd.h>
++#include <signal.h>
++#include <sys/bolthur.h>
++
++/**
++ * @brief Abort implementation
++ */
++void abort( void )
++{
++  EARLY_STARTUP_PRINT( "Abort called from %p\r\n", ( void* )__builtin_return_address( 0 ) );
++  while ( 1 ) {
++    raise( SIGABRT );
++    _exit( 1 );
++  }
 +}
 diff --git newlib/libc/sys/bolthur/bolthur-assert.c newlib/libc/sys/bolthur/bolthur-assert.c
 new file mode 100644
@@ -7027,6 +7064,74 @@ index 000000000..c138a9ded
 +  errno = ENOSYS;
 +  return -1;
 +}
+diff --git newlib/libc/sys/bolthur/posix/nice.c newlib/libc/sys/bolthur/posix/nice.c
+new file mode 100644
+index 000000000..515e53661
+--- /dev/null
++++ newlib/libc/sys/bolthur/posix/nice.c
+@@ -0,0 +1,62 @@
++
++/**
++ * Written by Christian Freitag <cfreitag.cf@googlemail.com>
++ * Copyright 2020 - 2025 (c) Christian Freitag
++ *
++ * Permission to use, copy, modify, and distribute this software
++ * is freely granted, provided that this notice is preserved.
++ */
++
++#include <errno.h>
++#include <unistd.h>
++#include <stdint.h>
++#include <fcntl.h>
++#include <sys/bolthur.h>
++#include <sys/ioctl.h>
++
++__weak_symbol int nice( int __nice_value ) {
++  // open nice daemon
++  const int fd = open( NICE_DEVICE, O_RDWR );
++  if ( -1 == fd ) {
++    return -1;
++  }
++  // allocate nice request
++  vfs_nice_level_set_request_t* request = malloc( sizeof( *request ) );
++  if ( ! request ) {
++    close( fd );
++    errno = ENOMEM;
++    return -1;
++  }
++  // populate request
++  request->nice_level = __nice_value;
++  request->thread = _syscall_thread_id();
++  // perform ioctl
++  const int result = ioctl(
++    fd,
++    IOCTL_BUILD_REQUEST(
++      RPC_VFS_IOCTL_NICE_LEVEL_SET,
++      sizeof( *request ),
++      IOCTL_RDWR
++    ),
++    request
++  );
++  // close again
++  close( fd );
++  // handle error
++  if ( -1 == result ) {
++    free( request );
++    errno = EIO;
++    return -1;
++  }
++  // copy over response
++  vfs_nice_level_set_response_t response = { .result = 0 };
++  memcpy( &response, request, sizeof( response ) );
++  free( request );
++  // handle invalid
++  if ( 0 > response.result ) {
++    errno = -response.result;
++    return -1;
++  }
++  // return success
++  return response.result;
++}
 diff --git newlib/libc/sys/bolthur/rpc/rpc-async.c newlib/libc/sys/bolthur/rpc/rpc-async.c
 new file mode 100644
 index 000000000..625f3e39c
@@ -8313,10 +8418,10 @@ index 000000000..3a8085568
 +}
 diff --git newlib/libc/sys/bolthur/rpc/rpc-init.c newlib/libc/sys/bolthur/rpc/rpc-init.c
 new file mode 100644
-index 000000000..069ae1e96
+index 000000000..a5b3e5f62
 --- /dev/null
 +++ newlib/libc/sys/bolthur/rpc/rpc-init.c
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,173 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -8383,6 +8488,10 @@ index 000000000..069ae1e96
 +    return false;
 +  }
 +  bolthur_rpc_bind( RPC_VFS_IOCTL_TERMIOS_SET, _bolthur_default_rpc_handle_ioctl, true );
++  if ( errno ) {
++    return false;
++  }
++  bolthur_rpc_bind( RPC_VFS_IOCTL_NICE_LEVEL_SET, _bolthur_default_rpc_handle_ioctl, true );
 +  if ( errno ) {
 +    return false;
 +  }
@@ -9620,10 +9729,10 @@ index 000000000..d2efc442d
 +}
 diff --git newlib/libc/sys/bolthur/sys/bolthur.h newlib/libc/sys/bolthur/sys/bolthur.h
 new file mode 100644
-index 000000000..d6579dd3b
+index 000000000..531ff98e2
 --- /dev/null
 +++ newlib/libc/sys/bolthur/sys/bolthur.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,55 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -9651,6 +9760,7 @@ index 000000000..d6579dd3b
 +
 +#define AUTHENTICATION_DEVICE "/dev/authentication"
 +#define MOUNT_DEVICE "/dev/mount"
++#define NICE_DEVICE "/dev/nice"
 +
 +__BEGIN_DECLS
 +
@@ -9710,10 +9820,10 @@ index 000000000..795d5953d
 +#endif
 diff --git newlib/libc/sys/bolthur/sys/bolthur/print.h newlib/libc/sys/bolthur/sys/bolthur/print.h
 new file mode 100644
-index 000000000..de57ad71c
+index 000000000..69b722b41
 --- /dev/null
 +++ newlib/libc/sys/bolthur/sys/bolthur/print.h
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,61 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -9743,35 +9853,29 @@ index 000000000..de57ad71c
 +  #define FUNC_WRAPPER __func__
 +#endif
 +
++#define EARLY_STARTUP_MAX_LEN 512
 +#define EARLY_STARTUP_PRINT( ... ) \
-+  { \
-+    char count_buffer[ 8 ]; \
-+    volatile size_t count_buffer_size = 7; \
-+    int int_digit_prefix = snprintf( \
-+      count_buffer, \
-+      count_buffer_size, "[ %s ][ %s:%5d ] ", \
-+      PROGRAM_NAME, FUNC_WRAPPER, __LINE__ \
++  do { \
++    char tmp_buffer[ EARLY_STARTUP_MAX_LEN ]; \
++    int prefix_len = snprintf( \
++      tmp_buffer, sizeof( tmp_buffer ), \
++      "[ %s ][ %s:%5d ] ", PROGRAM_NAME, FUNC_WRAPPER, __LINE__ \
 +    ); \
-+    if ( 0 < int_digit_prefix ) { \
-+      int int_digit_suffix = snprintf( \
-+        count_buffer, count_buffer_size, __VA_ARGS__ ); \
-+      if ( 0 < int_digit_suffix ) { \
-+        size_t digit_suffix = ( size_t )int_digit_suffix; \
-+        size_t digit_prefix = ( size_t )int_digit_prefix; \
-+        size_t total_digit = digit_prefix + digit_suffix + 1; \
-+        char* tmp_buffer = malloc( sizeof( char ) * total_digit ); \
-+        if ( tmp_buffer ) { \
-+          memset( tmp_buffer, 0, sizeof( char ) * total_digit ); \
-+          snprintf( tmp_buffer, total_digit, "[ %s ][ %s:%5d ] ", \
-+            PROGRAM_NAME, FUNC_WRAPPER, __LINE__ ); \
-+          snprintf( tmp_buffer + digit_prefix, total_digit - digit_prefix, \
-+            __VA_ARGS__ ); \
-+          _syscall_kernel_puts( tmp_buffer, total_digit - 1 ); \
-+          free( tmp_buffer ); \
++    if ( prefix_len > 0 && ( size_t )prefix_len < sizeof( tmp_buffer ) ) { \
++      int suffix_len = snprintf( \
++        tmp_buffer + prefix_len, \
++        sizeof( tmp_buffer ) - ( size_t )prefix_len, \
++        __VA_ARGS__ \
++      ); \
++      if ( suffix_len > 0 ) { \
++        size_t total_len = ( size_t )prefix_len + ( size_t )suffix_len; \
++        if ( total_len >= sizeof( tmp_buffer ) ) { \
++          total_len = sizeof( tmp_buffer ) - 1; \
 +        } \
++        _syscall_kernel_puts( tmp_buffer, total_len ); \
 +      } \
 +    } \
-+  }
++  } while( 0 );
 +
 +#define STARTUP_PRINT( ... ) \
 +  { \
@@ -9783,10 +9887,10 @@ index 000000000..de57ad71c
 +#endif
 diff --git newlib/libc/sys/bolthur/sys/bolthur/rpc.h newlib/libc/sys/bolthur/sys/bolthur/rpc.h
 new file mode 100644
-index 000000000..7dafe5448
+index 000000000..9ee2d3d4a
 --- /dev/null
 +++ newlib/libc/sys/bolthur/sys/bolthur/rpc.h
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,297 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -9851,8 +9955,10 @@ index 000000000..7dafe5448
 +// termios
 +#define RPC_VFS_IOCTL_TERMIOS_GET ( RPC_VFS_BOOT_INIT + 1 )
 +#define RPC_VFS_IOCTL_TERMIOS_SET ( RPC_VFS_IOCTL_TERMIOS_GET + 1 )
++// nice
++#define RPC_VFS_IOCTL_NICE_LEVEL_SET ( RPC_VFS_IOCTL_TERMIOS_SET + 1 )
 +// custom rpc type start
-+#define RPC_CUSTOM_START ( RPC_VFS_IOCTL_TERMIOS_SET + 10 )
++#define RPC_CUSTOM_START ( RPC_VFS_IOCTL_NICE_LEVEL_SET + 10 )
 +
 +#if defined( _COMPILING_NEWLIB )
 +  void _bolthur_rpc_bind_r( struct _reent* r, size_t num, rpc_handler_t handler, bool overwrite );
@@ -10084,10 +10190,10 @@ index 000000000..7dafe5448
 +#endif
 diff --git newlib/libc/sys/bolthur/sys/bolthur/syscall.h newlib/libc/sys/bolthur/sys/bolthur/syscall.h
 new file mode 100644
-index 000000000..86e5eee79
+index 000000000..1b56abf5f
 --- /dev/null
 +++ newlib/libc/sys/bolthur/sys/bolthur/syscall.h
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,431 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -10221,6 +10327,19 @@ index 000000000..86e5eee79
 + * @return id of current running thread
 + */
 +extern pid_t _syscall_thread_id( void );
++
++/**
++ * @fn int _syscall_thread_nice_level(pid_t, pid_t, int32_t)
++ * @brief Set nice level of processes thread
++ * @param process process id
++ * @param thread thread id
++ * @param nice_level nice level to set
++ * @return 0 on success
++ *
++ * @exception ENOSYS when process is not allowed to perform syscall
++ * @exception ESRCH when process or thread not found
++ */
++extern int _syscall_thread_nice_level( pid_t process, pid_t thread, int32_t nice_level );
 +
 +/**
 + * @fn void _syscall_memory_acquire*(void*, size_t, int)
@@ -10433,9 +10552,15 @@ index 000000000..86e5eee79
 +
 +/**
 + * @fn void _syscall_interrupt_handled(void)
-+ * @brief Notify operating system that interrupt was handled
++ * @brief Notify operating system to unmask interrupt
 + */
 +extern void _syscall_interrupt_handled( void );
++
++/**
++ * @fn void _syscall_interrupt_mask(void)
++ * @brief Notify operating system to mask interrupts
++ */
++extern void _syscall_interrupt_mask( void );
 +
 +/**
 + * @fn uint64_t _syscall_timer_tick_count(void)
@@ -10502,10 +10627,10 @@ index 000000000..86e5eee79
 +#endif
 diff --git newlib/libc/sys/bolthur/sys/bolthur/vfs.h newlib/libc/sys/bolthur/sys/bolthur/vfs.h
 new file mode 100644
-index 000000000..3d49099e9
+index 000000000..b5bbb8d6e
 --- /dev/null
 +++ newlib/libc/sys/bolthur/sys/bolthur/vfs.h
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,257 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -10750,6 +10875,15 @@ index 000000000..3d49099e9
 +typedef struct __packed {
 +  int result; // result of releasing the handler
 +} vfs_release_handler_response_t;
++
++typedef struct __packed {
++  int32_t nice_level; // nice level to set
++  pid_t thread; // thread id to set nice level for
++} vfs_nice_level_set_request_t;
++
++typedef struct __packed {
++  int result; // result of nice level set request
++} vfs_nice_level_set_response_t;
 +
 +__END_DECLS
 +
@@ -11317,10 +11451,10 @@ index 000000000..f3abdd199
 +}
 diff --git newlib/libc/sys/bolthur/syscall/syscall-fork.c newlib/libc/sys/bolthur/syscall/syscall-fork.c
 new file mode 100644
-index 000000000..8cf328a67
+index 000000000..f4c1011b5
 --- /dev/null
 +++ newlib/libc/sys/bolthur/syscall/syscall-fork.c
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,93 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -11395,7 +11529,6 @@ index 000000000..8cf328a67
 +    if ( response->status < 0 ) {
 +      // free memory
 +      free( request );
-+      free( response );
 +      // exit forked process
 +      exit( -response->status );
 +    }
