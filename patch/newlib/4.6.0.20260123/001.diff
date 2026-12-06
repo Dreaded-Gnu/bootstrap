@@ -38,10 +38,10 @@ index 41fce3c99..ab0578ca8 100644
  multilibtool_DATA += \
 diff --git libgloss/arm/bolthur-crt0-static.c libgloss/arm/bolthur-crt0-static.c
 new file mode 100644
-index 000000000..e818ad39b
+index 000000000..ad26f478f
 --- /dev/null
 +++ libgloss/arm/bolthur-crt0-static.c
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,121 @@
 +
 +/**
 + * Bolthur system startup for the ARM processor.
@@ -71,36 +71,32 @@ index 000000000..e818ad39b
 +extern void _bolthur_rpc_setup( void );
 +extern void __sinit( struct _reent* );
 +// extern int _init_signal( void );
++extern char __bss_start__;
++extern char __bss_end__;
 +
 +/**
 + * @brief Function called before c main
 + */
-+noreturn static int _main( int argc, char* argv[], char* env[] ) {
++noreturn __attribute__((__optimize__("no-stack-protector"), used))
++static int _main( int argc, char* argv[], char* env[] ) {
 +  // set environment global
 +  environ = env;
 +  // execute main wrapped with exit
 +  exit( main( argc, argv ) );
 +}
 +
-+#if __thumb__ && !defined(PREFER_THUMB)
-+asm("\n"
-+  ".code 32\n"
-+  ".global _start\n"
-+  ".type _start, %function\n"
-+  "_start:\n"
-+  "\tldr r0, .LC0\n"
-+  "\tbx r0\n"
-+  ".LC0:\n"
-+  "\t.word _start_thumb\n"
-+  ".size _start, .-_start\n");
-+
-+__attribute__((naked, used))
-+static void _start_thumb( int argc, char** argv, char** env )
-+#else
-+__attribute__((naked))
-+void _start( int argc, char** argv, char** env )
-+#endif
-+{
++/**
++ * @brief C startup routine
++ * 
++ * @param argc 
++ * @param argv 
++ * @param env 
++ * @return noreturn 
++ */
++noreturn __attribute__((__optimize__("no-stack-protector"), used))
++static void _start_c( int argc, char** argv, char** env ) {
++  // clear out bss
++  memset( &__bss_start__, 0, ( uintptr_t )&__bss_end__ - ( uintptr_t )&__bss_start__ );
 +  // call global reent init
 +  _REENT_INIT_PTR( _GLOBAL_REENT );
 +  __sinit( _GLOBAL_REENT );
@@ -141,6 +137,31 @@ index 000000000..e818ad39b
 +  }*/
 +  // call early main
 +  _main( argc, argv, env );
++}
++
++#if __thumb__ && !defined(PREFER_THUMB)
++asm("\n"
++  ".code 32\n"
++  ".global _start\n"
++  ".type _start, %function\n"
++  "_start:\n"
++  "\tldr ip, .LC0\n"
++  "\tbx ip\n"
++  ".LC0:\n"
++  "\t.word _start_thumb\n"
++  ".size _start, .-_start\n");
++
++__attribute__((naked, used))
++static void _start_thumb( void )
++#else
++__attribute__((naked))
++void _start( void )
++#endif
++{
++  __asm__ __volatile__( 
++    "bic sp, sp, #7\n"
++    "b _start_c\n"
++  );
 +}
 diff --git libgloss/arm/bolthur-crt0.c libgloss/arm/bolthur-crt0.c
 new file mode 100644
@@ -895,6 +916,34 @@ index f1dc912db..b66ff01bb 100644
  
  LIBC_CHEWOUT_FILES +=
  
+diff --git newlib/libc/ssp/stack_protector.c newlib/libc/ssp/stack_protector.c
+index 5e9d75f0f..ac558ced3 100644
+--- newlib/libc/ssp/stack_protector.c
++++ newlib/libc/ssp/stack_protector.c
+@@ -5,6 +5,10 @@
+ #include <string.h>
+ #include <unistd.h>
+ 
++#if defined(__bolthur__)
++#include <sys/bolthur.h>
++#endif
++
+ #if defined(__AMDGCN__) || defined(__nvptx__)
+ /* Global constructors not supported on this target, yet.  */
+ uintptr_t __stack_chk_guard = 0x00000aff; /* 0, 0, '\n', 255  */
+@@ -35,6 +39,12 @@ void
+ __attribute__((__noreturn__))
+ __stack_chk_fail (void)
+ {
++  #if defined(__bolthur__)
++    EARLY_STARTUP_PRINT(
++      "\r\n[FATAL] *** STACK SMASHING DETECTED ***\r\n"
++      "Caller PC (LR): %p\r\n", ( void* )__builtin_return_address( 0 )
++    )
++  #endif
+   char msg[] = "*** stack smashing detected ***: terminated\n";
+   write (2, msg, strlen (msg));
+   raise (SIGABRT);
 diff --git newlib/libc/stdio/findfp.c newlib/libc/stdio/findfp.c
 index 2cc549537..7cdae525f 100644
 --- newlib/libc/stdio/findfp.c
@@ -958,10 +1007,10 @@ index 9f8758934..68adcab4f 100644
 +endif
 diff --git newlib/libc/sys/bolthur/Makefile.inc newlib/libc/sys/bolthur/Makefile.inc
 new file mode 100644
-index 000000000..e7bf39b0d
+index 000000000..558d19057
 --- /dev/null
 +++ newlib/libc/sys/bolthur/Makefile.inc
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,120 @@
 +
 +if HAVE_LIBC_MACHINE_ARM
 +libc_a_SOURCES += %D%/machine/arm/dl-lookup.c
@@ -969,6 +1018,7 @@ index 000000000..e7bf39b0d
 +endif
 +
 +libc_a_SOURCES += \
++  %D%/asan/asan.c \
 +  %D%/dl/dl-close.c \
 +  %D%/dl/dl-error.c \
 +  %D%/dl/dl-find.c \
@@ -1174,6 +1224,406 @@ index 000000000..f8efe775e
 +__weak_symbol unsigned int alarm( unsigned int seconds ) {
 +  return 0;
 +}
+diff --git newlib/libc/sys/bolthur/asan/asan.c newlib/libc/sys/bolthur/asan/asan.c
+new file mode 100644
+index 000000000..59c4723e7
+--- /dev/null
++++ newlib/libc/sys/bolthur/asan/asan.c
+@@ -0,0 +1,328 @@
++
++/**
++ * Written by Christian Freitag <cfreitag.cf@googlemail.com>
++ * Copyright 2020 - 2025 (c) Christian Freitag
++ *
++ * Permission to use, copy, modify, and distribute this software
++ * is freely granted, provided that this notice is preserved.
++ */
++
++#include <sys/bolthur.h>
++#include <sys/mman.h>
++#include <stdint.h>
++#include <stddef.h>
++#include <stdbool.h>
++#include <string.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <dlmalloc.h>
++#include <unistd.h>
++#include "asan.h"
++
++/**
++ * @brief shadow root
++ */
++static void** shadow_root = NULL;
++
++/**
++ * @brief Allocate zero table
++ * 
++ * @param bytes 
++ * @return void* 
++ */
++static void* alloc_zero_table( size_t bytes ) {
++  void* p = mmap( NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++  if ( MAP_FAILED == p ) {
++    EARLY_STARTUP_PRINT( "[ASAN] Fatal: mmap failed for shadow memory\r\n" );
++    abort();
++  }
++  return p;
++}
++
++/**
++ * @brief Initialize asan
++ */
++void __asan_init( void ) {
++  if ( __atomic_load_n( &shadow_root, __ATOMIC_ACQUIRE ) ) {
++    return;
++  }
++  void** root = ( void** )alloc_zero_table( LEVEL_ENTRIES * sizeof( void* ) );
++  void** expected = NULL;
++  if ( ! __atomic_compare_exchange_n( &shadow_root, &expected, root, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ) ) {
++    munmap( root, LEVEL_ENTRIES * sizeof( void* ) );
++  }
++}
++
++/**
++ * @brief Get the shadow object
++ * 
++ * @param addr 
++ * @param allocate 
++ * @return uint8_t* 
++ */
++uint8_t* __asan_get_shadow( uintptr_t addr, bool allocate ) {
++  void** table = __atomic_load_n( &shadow_root, __ATOMIC_ACQUIRE );
++  if ( ! table ) {
++    if ( ! allocate ) {
++      return NULL;
++    }
++    __asan_init();
++    table = __atomic_load_n( &shadow_root, __ATOMIC_ACQUIRE );
++  }
++
++  for ( int lvl = RADIX_LEVELS - 1; lvl >= 0; lvl-- ) {
++    size_t shift = LEAF_SHIFT + ( lvl * BITS_PER_LEVEL );
++    size_t idx = ( addr >> shift ) & LEVEL_MASK;
++    
++    void* next = __atomic_load_n( &table[ idx ], __ATOMIC_ACQUIRE );
++    if ( ! next ) {
++      if ( ! allocate ) {
++        return NULL; /* Unmapped branch == all valid (0x00) */
++      }
++
++      size_t alloc_sz = ( lvl == 0 ) ? SHADOW_LEAF_SZ : ( LEVEL_ENTRIES * sizeof( void* ) );
++      void* fresh = alloc_zero_table( alloc_sz );
++
++      if ( ! __atomic_compare_exchange_n( &table[ idx ], &next, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ) ) {
++        munmap( fresh, alloc_sz );
++      } else {
++        next = fresh;
++      }
++    }
++    table = ( void** )next;
++  }
++  
++  uint8_t* leaf = ( uint8_t* )table;
++  return &leaf[ ( addr & LEAF_MASK ) >> 3 ];
++}
++
++/**
++ * @brief Poison a region with value
++ * 
++ * @param addr 
++ * @param size 
++ * @param poison_val 
++ */
++void __asan_poison_region_with_val( uintptr_t addr, size_t size, uint8_t poison_val ) {
++  uintptr_t cur = addr;
++  uintptr_t end = addr + size;
++  while ( cur < end ) {
++    uintptr_t next_boundary = ( cur & ~LEAF_MASK ) + LEAF_BYTES;
++    uintptr_t chunk_end = ( end < next_boundary ) ? end : next_boundary;
++    while ( cur < chunk_end ) {
++      uint8_t *s = __asan_get_shadow( cur, true );
++      uintptr_t gran_end = ( cur & ~7UL ) + 8;
++      if ( ( cur & 7UL ) == 0 && gran_end <= chunk_end ) {
++        size_t full_grans = ( chunk_end - cur ) >> 3;
++        memset( s, poison_val, full_grans );
++        cur += ( full_grans << 3 );
++      } else {
++        if ( ( cur & 7UL ) != 0 && *s == 0 ) {
++          *s = ( uint8_t )( cur & 7UL );
++        } else if ( ( cur & 7UL ) == 0 ) {
++          *s = poison_val;
++        }
++        cur = ( gran_end < chunk_end ) ? gran_end : chunk_end;
++      }
++    }
++  }
++}
++
++/**
++ * @brief Poison memory region
++ * 
++ * @param addr 
++ * @param size 
++ */
++void __asan_poison_memory_region( void const volatile* addr, size_t size ) {
++  if (size == 0) {
++    return;
++  }
++  __asan_poison_region_with_val( ( uintptr_t )addr, size, POISON_STACK_REDZONE );
++}
++
++/**
++ * @brief Unpoison memory region
++ * 
++ * @param addr 
++ * @param size 
++ */
++void __asan_unpoison_memory_region( void const volatile* addr, size_t size ) {
++  if (size == 0) {
++    return;
++  }
++  uintptr_t cur = ( uintptr_t )addr;
++  uintptr_t end = cur + size;
++  /* free until next 8 byte block */
++  while (cur < end && (cur & 7UL) != 0) {
++    uint8_t* s = __asan_get_shadow( cur, true );
++    uint8_t offset = cur & 7UL;
++    /* If fully poisoned or smaller prefix increment */
++    if ( ( int8_t )*s < 0 || *s < offset + 1 ) {
++      *s = offset + 1;
++    }
++    cur++;
++  }
++  /* unpoison 8 byte blocks (0x00) */
++  while ( cur + 8 <= end ) {
++    uintptr_t next_boundary = ( cur & ~LEAF_MASK ) + LEAF_BYTES;
++    uintptr_t chunk_end = ( end < next_boundary ) ? end : next_boundary;
++    size_t full_grans = (chunk_end - cur) >> 3;
++    
++    if ( full_grans > 0 ) {
++      uint8_t* s = __asan_get_shadow( cur, true );
++      memset( s, 0x00, full_grans );
++      cur += ( full_grans << 3 );
++    } else {
++      break;
++    }
++  }
++
++  /* remaining 1..7 Bytes at the end insert as valid prefix (1..7) */
++  if ( cur < end ) {
++    uint8_t* s = __asan_get_shadow( cur, true );
++    *s = ( uint8_t )( end - cur );
++  }
++}
++
++/**
++ * @brief Poison shadow to reason
++ * 
++ * @param shadow 
++ * @return const char* 
++ */
++static const char *poison_reason( int8_t shadow ) {
++  switch ( ( uint8_t )shadow ) {
++    case POISON_STACK_REDZONE:
++      return "Stack buffer overflow / redzone";
++    case POISON_HEAP_REDZONE:
++      return "Heap buffer overflow / redzone";
++    case POISON_HEAP_FREE:
++      return "Heap use-after-free";
++    default:
++      return ( shadow > 0 ) ? "Partial granule out-of-bounds" : "Poisoned memory access";
++    }
++}
++
++/**
++ * @brief Fault reporter
++ */
++__attribute__((noreturn)) void __asan_report_fault( uintptr_t addr, size_t size, bool is_write, void *pc, int8_t shadow ) {
++  EARLY_STARTUP_PRINT(
++    "\r\n=================================================================\r\n"
++    "[ASAN] ERROR: %s\r\n"
++    "  %s of size %u at address %p (PC: %p, shadow: 0x%02x, pid: %d)\r\n"
++    "=================================================================\r\n",
++    poison_reason( shadow ),
++    is_write ? "WRITE" : "READ",
++    ( unsigned )size, ( void* )addr, pc, ( uint8_t )shadow, getpid()
++  )
++  abort();
++}
++
++/**
++ * @brief Check access
++ * 
++ * @param addr 
++ * @param size 
++ * @param is_write 
++ * @param pc 
++ */
++static inline void check_access( uintptr_t addr, size_t size, bool is_write, void* pc ) {
++  uintptr_t cur = addr;
++  uintptr_t end = addr + size;
++  
++  while ( cur < end ) {
++    uintptr_t next_boundary = ( cur & ~LEAF_MASK ) + LEAF_BYTES;
++    uintptr_t chunk_end = ( end < next_boundary ) ? end : next_boundary;
++    uint8_t* s = __asan_get_shadow( cur, false );
++    if ( ! s ) {
++      cur = chunk_end; /* Entire leaf is unmapped == valid */
++      continue;
++    }
++    while ( cur < chunk_end ) {
++      int8_t shadow = ( int8_t )*__asan_get_shadow( cur, false );
++      if ( shadow != 0 ) {
++        uint8_t offset = cur & 7;
++        if ( shadow < 0 || offset >= ( uint8_t )shadow ) {
++          __asan_report_fault(addr, size, is_write, pc, shadow);
++        }
++      }
++      cur++;
++    }
++  }
++}
++
++#define DEFINE_ASAN_HOOK(sz) \
++  void __asan_load##sz( uintptr_t a ) { check_access( a, sz, false, __builtin_return_address( 0 ) ); } \
++  void __asan_store##sz( uintptr_t a ) { check_access( a, sz, true, __builtin_return_address( 0 ) ); } \
++  void __asan_load##sz##_noabort( uintptr_t a ) { __asan_load##sz( a ); } \
++  void __asan_store##sz##_noabort( uintptr_t a ) { __asan_store##sz( a ); }
++
++DEFINE_ASAN_HOOK( 1 )
++DEFINE_ASAN_HOOK( 2 )
++DEFINE_ASAN_HOOK( 4 )
++DEFINE_ASAN_HOOK( 8 )
++DEFINE_ASAN_HOOK( 16 )
++
++void __asan_loadN( uintptr_t a, size_t sz ) { 
++  check_access( a, sz, false, __builtin_return_address( 0 ) ); 
++}
++void __asan_storeN( uintptr_t a, size_t sz ) { 
++  check_access( a, sz, true, __builtin_return_address( 0 ) ); 
++}
++void __asan_loadN_noabort( uintptr_t a, size_t sz ) { 
++  __asan_loadN( a, sz ); 
++}
++void __asan_storeN_noabort( uintptr_t a, size_t sz ) { 
++  __asan_storeN( a, sz ); 
++}
++
++void __asan_version_mismatch_check_v8(void) {}
++void __asan_handle_no_return(void) {}
++void __asan_register_globals(void *g, size_t n) { 
++  ( void )g; 
++  ( void )n;
++}
++
++void __asan_unregister_globals(void *g, size_t n) { 
++  ( void )g;
++  ( void )n; 
++}
++
++void* __asan_allocate_aligned_with_redzones( size_t alignment, size_t size ) {
++  if ( alignment < 8 ) {
++    alignment = 8;
++  }
++  if ( alignment & ( alignment - 1 ) ) {
++    return NULL;
++  }
++  size_t aligned_size = ( size + 7 ) & ~7UL;
++  if ( aligned_size < size ) {
++    return NULL;
++  }
++  size_t extra_pad = alignment - 1;
++  size_t total = REDZONE_SIZE + extra_pad + aligned_size + REDZONE_SIZE;
++  if ( total < aligned_size ) {
++    return NULL;
++  }
++  
++  uint8_t* raw = ( uint8_t* )dlmalloc( total );
++  if ( ! raw ) {
++    return NULL;
++  }
++
++  uintptr_t min_user_addr = ( uintptr_t )raw + REDZONE_SIZE;
++  uintptr_t user_addr = ( min_user_addr + extra_pad ) & ~( uintptr_t )extra_pad;
++  uint8_t *user_ptr = ( uint8_t* )user_addr;
++
++  asan_alloc_meta_t* meta = ( asan_alloc_meta_t* )( user_ptr - REDZONE_SIZE );
++  meta->raw_ptr = raw;
++  meta->user_size = size;
++  meta->alignment = alignment;
++  meta->magic = ASAN_CHUNK_MAGIC;
++  
++  __asan_poison_region_with_val((uintptr_t)raw, total, POISON_HEAP_REDZONE);
++  __asan_unpoison_memory_region(user_ptr, size);
++  return user_ptr;
++}
+\ No newline at end of file
+diff --git newlib/libc/sys/bolthur/asan/asan.h newlib/libc/sys/bolthur/asan/asan.h
+new file mode 100644
+index 000000000..2c599782d
+--- /dev/null
++++ newlib/libc/sys/bolthur/asan/asan.h
+@@ -0,0 +1,59 @@
++
++/**
++ * Written by Christian Freitag <cfreitag.cf@googlemail.com>
++ * Copyright 2020 - 2025 (c) Christian Freitag
++ *
++ * Permission to use, copy, modify, and distribute this software
++ * is freely granted, provided that this notice is preserved.
++ */
++
++#ifndef _ASAN_H
++#define _ASAN_H
++
++#include <stdint.h>
++
++#if UINTPTR_MAX == 0xffffffffULL
++  #define VIRT_ADDR_BITS  32
++  #define RADIX_LEVELS    2
++  #define LEAF_SHIFT      15  /* 32 KB app window -> 4 KB (1 page) shadow */
++#else
++  #define VIRT_ADDR_BITS  48
++  #define RADIX_LEVELS    3
++  #define LEAF_SHIFT      15  /* 32 KB app window -> 4 KB (1 page) shadow */
++#endif
++
++#define DIR_TOTAL_BITS  ( VIRT_ADDR_BITS - LEAF_SHIFT )
++#define BITS_PER_LEVEL  ( ( DIR_TOTAL_BITS + RADIX_LEVELS - 1 ) / RADIX_LEVELS )
++#define LEVEL_ENTRIES   ( 1UL << BITS_PER_LEVEL )
++#define LEVEL_MASK      ( LEVEL_ENTRIES - 1 )
++#define LEAF_BYTES      ( 1UL << LEAF_SHIFT )
++#define LEAF_MASK       ( LEAF_BYTES - 1 )
++#define SHADOW_LEAF_SZ  ( 1UL << ( LEAF_SHIFT - 3 ) )
++
++/* Poison marker constants (must have high bit set / negative as int8_t) */
++#define POISON_STACK_REDZONE 0xF1
++#define POISON_HEAP_REDZONE  0xFA
++#define POISON_HEAP_FREE     0xFD
++
++/* Heap redzone & quarantine settings */
++#define REDZONE_SIZE    32  /* Multiple of 8 for clean shadow alignment */
++#define QUARANTINE_LEN  64
++
++#define ASAN_CHUNK_MAGIC 0xA5A55A5AUL
++
++typedef struct {
++  void* raw_ptr;
++  size_t user_size;
++  size_t alignment;
++  uintptr_t magic;
++} asan_alloc_meta_t;
++
++void __asan_init( void );
++void __asan_poison_memory_region( void const volatile* addr, size_t size );
++void __asan_unpoison_memory_region( void const volatile* addr, size_t size );
++void __asan_report_fault( uintptr_t addr, size_t size, bool is_write, void *pc, int8_t shadow );
++void* __asan_allocate_aligned_with_redzones( size_t alignment, size_t size );
++void __asan_poison_region_with_val( uintptr_t addr, size_t size, uint8_t poison_val );
++uint8_t* __asan_get_shadow( uintptr_t addr, bool allocate );
++
++#endif
 diff --git newlib/libc/sys/bolthur/bolthur-abort.c newlib/libc/sys/bolthur/bolthur-abort.c
 new file mode 100644
 index 000000000..5387a131e
@@ -5768,10 +6218,10 @@ index 000000000..5791cc738
 +
 diff --git newlib/libc/sys/bolthur/malloc.c newlib/libc/sys/bolthur/malloc.c
 new file mode 100644
-index 000000000..f05623886
+index 000000000..3d29568f0
 --- /dev/null
 +++ newlib/libc/sys/bolthur/malloc.c
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,142 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -5781,36 +6231,122 @@ index 000000000..f05623886
 + * is freely granted, provided that this notice is preserved.
 + */
 +
++#include <string.h>
 +#include <stdlib.h>
 +#include <dlmalloc.h>
 +#include <sys/cdefs.h>
++#include "asan/asan.h"
 +
-+__weak_symbol void* malloc( size_t n ) {
-+  return dlmalloc( n );
++static void* quarantine[ QUARANTINE_LEN ];
++static size_t q_idx = 0;
++static volatile int q_lock = 0;
++
++static inline void lock_q( void ) {
++  while ( __atomic_test_and_set( &q_lock, __ATOMIC_ACQUIRE ) ) {
++  } 
++}
++
++static inline void unlock_q( void ) { 
++  __atomic_clear( &q_lock, __ATOMIC_RELEASE ); 
++}
++
++
++__weak_symbol void* malloc( size_t size ) {
++  return __asan_allocate_aligned_with_redzones( 8, size );
 +}
 +
 +__weak_symbol void* _malloc_r( struct _reent* r, size_t n ) {
 +  return malloc( n );
 +}
 +
-+__weak_symbol void* calloc( size_t size, size_t len ) {
-+  return dlcalloc( size, len );
++__weak_symbol void* calloc( size_t nmemb, size_t size ) {
++  if ( nmemb != 0 && size > SIZE_MAX / nmemb ) {
++    return NULL;
++  }
++  size_t total = nmemb * size;
++  void *p = malloc( total );
++  if ( p ) {
++    memset( p, 0, total );
++  }
++  return p;
 +}
 +
 +__weak_symbol void* _calloc_r( struct _reent* ptr, size_t size, size_t len ) {
 +  return calloc( size, len );
 +}
 +
-+__weak_symbol void* realloc( void* p, size_t n ) {
-+  return dlrealloc( p, n );
++__weak_symbol void* realloc( void* ptr, size_t new_size ) {
++  if ( ! ptr ) {
++    return malloc( new_size );
++  }
++  if ( new_size == 0 ) {
++    free( ptr );
++    return NULL;
++  }
++
++  uint8_t* s = __asan_get_shadow( ( uintptr_t )ptr, false );
++  if ( s && ( int8_t )*s < 0 ) {
++    __asan_report_fault( ( uintptr_t )ptr, 1, true, __builtin_return_address( 0 ), ( int8_t )*s );
++  }
++
++  asan_alloc_meta_t *meta = ( asan_alloc_meta_t* )( ( uint8_t* )ptr - REDZONE_SIZE );
++  if ( meta->magic != ASAN_CHUNK_MAGIC ) {
++    __asan_report_fault( ( uintptr_t )ptr, 1, true, __builtin_return_address( 0 ), POISON_HEAP_REDZONE );
++  }
++  
++  size_t old_size  = meta->user_size;
++  size_t alignment = meta->alignment;
++
++  void* new_ptr = __asan_allocate_aligned_with_redzones( alignment, new_size );
++  if ( ! new_ptr ) {
++    return NULL;
++  }
++
++  size_t copy_size = ( old_size < new_size ) ? old_size : new_size;
++  if ( copy_size > 0 ) {
++    memcpy( new_ptr, ptr, copy_size );
++  }
++
++  free( ptr );
++  return new_ptr;
 +}
 +
 +__weak_symbol void* _realloc_r( struct _reent* r, void* p, size_t n ) {
 +  return realloc( p, n );
 +}
 +
-+__weak_symbol void free( void* p ) {
-+  dlfree( p );
++__weak_symbol void free( void* ptr ) {
++  if ( ! ptr ) {
++    return;
++  }
++  
++  uint8_t* s = __asan_get_shadow( ( uintptr_t )ptr, false );
++  if ( s && ( int8_t )*s < 0 ) {
++    __asan_report_fault( ( uintptr_t )ptr, 1, true, __builtin_return_address( 0 ), ( int8_t )*s );
++  }
++  
++  asan_alloc_meta_t *meta = (asan_alloc_meta_t *)((uint8_t *)ptr - REDZONE_SIZE);
++  if ( meta->magic != ASAN_CHUNK_MAGIC ) {
++    __asan_report_fault( ( uintptr_t )ptr, 1, true, __builtin_return_address( 0 ), POISON_HEAP_REDZONE );
++  }
++
++  void* raw = meta->raw_ptr;
++  size_t size = meta->user_size;
++  meta->magic = 0;
++
++  size_t aligned_size = ( size + 7 ) & ~7UL;
++  size_t total_from_raw = ( ( uint8_t* )ptr - ( uint8_t* )raw ) + aligned_size + REDZONE_SIZE;
++  __asan_poison_region_with_val( ( uintptr_t )raw, total_from_raw, POISON_HEAP_FREE );
++
++  lock_q();
++  void* evicted = quarantine[ q_idx ];
++  quarantine[ q_idx ] = raw;
++  q_idx = ( q_idx + 1 ) % QUARANTINE_LEN;
++  unlock_q();
++  
++  if ( evicted ) {
++    dlfree( evicted );
++  }
 +}
 +
 +__weak_symbol void _free_r( struct _reent* r, void* p ) {
@@ -5818,7 +6354,7 @@ index 000000000..f05623886
 +}
 +
 +__weak_symbol void* memalign( size_t alignment, size_t bytes ) {
-+  return dlmemalign( alignment, bytes );
++  return __asan_allocate_aligned_with_redzones( alignment, bytes );
 +}
 +
 +__weak_symbol void* _memalign_r(
@@ -7134,10 +7670,10 @@ index 000000000..515e53661
 +}
 diff --git newlib/libc/sys/bolthur/rpc/rpc-async.c newlib/libc/sys/bolthur/rpc/rpc-async.c
 new file mode 100644
-index 000000000..625f3e39c
+index 000000000..3421da652
 --- /dev/null
 +++ newlib/libc/sys/bolthur/rpc/rpc-async.c
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,331 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -7362,40 +7898,48 @@ index 000000000..625f3e39c
 +      ret->context = _bolthur_async_data[ index ].context;
 +      // allocate new list
 +      size_t new_async_size = _bolthur_async_data_size - 1;
-+      size_t alloc_size = sizeof( bolthur_async_data_t ) * new_async_size;
-+      bolthur_async_data_t* new_async_data = malloc( alloc_size );
-+      // handle error
-+      if ( ! new_async_data ) {
-+        bolthur_rpc_destroy_async( ret );
-+        errno = ENOMEM;
-+        return NULL;
-+      }
-+      // clear out
-+      memset( new_async_data, 0, alloc_size );
-+      // copy over index by index
-+      size_t push_index = 0;
-+      for ( size_t inner = 0; inner < _bolthur_async_data_size; inner++ ) {
-+        // skip current element to remove
-+        if ( inner == index ) {
-+          if ( _bolthur_async_data[ inner ].original_data ) {
-+            free( _bolthur_async_data[ inner ].original_data );
-+          }
-+          continue;
++      if ( new_async_size > 0 ) {
++        size_t alloc_size = sizeof( bolthur_async_data_t ) * new_async_size;
++        bolthur_async_data_t* new_async_data = malloc( alloc_size );
++        // handle error
++        if ( ! new_async_data ) {
++          bolthur_rpc_destroy_async( ret );
++          errno = ENOMEM;
++          return NULL;
 +        }
-+        // copy content
-+        memcpy(
-+          &new_async_data[ push_index ],
-+          &_bolthur_async_data[ inner ],
-+          sizeof( bolthur_async_data_t )
-+        );
-+        // increment index
-+        push_index++;
++        // clear out
++        memset( new_async_data, 0, alloc_size );
++        // copy over index by index
++        size_t push_index = 0;
++        for ( size_t inner = 0; inner < _bolthur_async_data_size; inner++ ) {
++          // skip current element to remove
++          if ( inner == index ) {
++            if ( _bolthur_async_data[ inner ].original_data ) {
++              free( _bolthur_async_data[ inner ].original_data );
++            }
++            continue;
++          }
++          // copy content
++          memcpy(
++            &new_async_data[ push_index ],
++            &_bolthur_async_data[ inner ],
++            sizeof( bolthur_async_data_t )
++          );
++          // increment index
++          push_index++;
++        }
++        // destroy old async list
++        free( _bolthur_async_data );
++        // set again and set also new async size
++        _bolthur_async_data = new_async_data;
++        _bolthur_async_data_size = new_async_size;
++      } else {
++        // cleared completely => free async data
++        free( _bolthur_async_data );
++        // reset pointer and size
++        _bolthur_async_data = NULL;
++        _bolthur_async_data_size = new_async_size;
 +      }
-+      // destroy old async list
-+      free( _bolthur_async_data );
-+      // set again and set also new async size
-+      _bolthur_async_data = new_async_data;
-+      _bolthur_async_data_size = new_async_size;
 +      // return element
 +      return ret;
 +    }
