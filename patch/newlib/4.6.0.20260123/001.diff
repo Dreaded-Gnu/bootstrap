@@ -38,10 +38,10 @@ index 41fce3c99..ab0578ca8 100644
  multilibtool_DATA += \
 diff --git libgloss/arm/bolthur-crt0-static.c libgloss/arm/bolthur-crt0-static.c
 new file mode 100644
-index 000000000..ad26f478f
+index 000000000..bf82a759b
 --- /dev/null
 +++ libgloss/arm/bolthur-crt0-static.c
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,118 @@
 +
 +/**
 + * Bolthur system startup for the ARM processor.
@@ -55,6 +55,7 @@ index 000000000..ad26f478f
 +/**
 + * Bolthur startup code for arm processor
 + */
++#include "newlib.h"
 +#include <stdlib.h>
 +#include <stdio.h>
 +#include <unistd.h>
@@ -62,7 +63,6 @@ index 000000000..ad26f478f
 +#include <errno.h>
 +#include <sys/bolthur.h>
 +#include "arm.h"
-+#include "newlib.h"
 +#include <reent.h>
 +
 +/* forward declarations */
@@ -100,33 +100,30 @@ index 000000000..ad26f478f
 +  // call global reent init
 +  _REENT_INIT_PTR( _GLOBAL_REENT );
 +  __sinit( _GLOBAL_REENT );
-+  // init handling
-+  #if defined( __USES_INITFINI__ )
-+    // call init function depending on features
-+    // fini functions are registered automatically
-+    #if defined( HAVE_INITFINI_ARRAY )
-+      // register fini if not registered automatically
-+      #if ! defined( _WANT_REGISTER_FINI )
-+        extern void __libc_fini_array( void );
-+        if ( 0 != atexit( __libc_fini_array ) ) {
-+          exit( -1 );
-+        }
-+      #endif
-+      // init array
-+      extern void __libc_init_array( void );
-+      __libc_init_array();
-+    #elif defined( HAVE_INIT_FINI )
-+      // register fini if not registered automatically
-+      #if ! defined( _WANT_REGISTER_FINI )
-+        extern void _fini( void );
-+        if ( 0 != atexit( _fini ) ) {
-+          exit( -1 );
-+        }
-+      #endif
-+      // call to init
-+      extern void _init( void );
-+      _init();
++  // call init function depending on features
++  // fini functions are registered automatically
++  #if defined( _HAVE_INITFINI_ARRAY )
++    // register fini if not registered automatically
++    #if ! defined( _WANT_REGISTER_FINI )
++      extern void __libc_fini_array( void );
++      if ( 0 != atexit( __libc_fini_array ) ) {
++        exit( -1 );
++      }
 +    #endif
++    // init array
++    extern void __libc_init_array( void );
++    __libc_init_array();
++  #elif defined( HAVE_INIT_FINI )
++    // register fini if not registered automatically
++    #if ! defined( _WANT_REGISTER_FINI )
++      extern void _fini( void );
++      if ( 0 != atexit( _fini ) ) {
++        exit( -1 );
++      }
++    #endif
++    // call to init
++    extern void _init( void );
++    _init();
 +  #endif
 +  // shitty function call
 +  _bolthur_rpc_setup();
@@ -916,11 +913,11 @@ index f1dc912db..b66ff01bb 100644
  
  LIBC_CHEWOUT_FILES +=
  
-diff --git newlib/libc/ssp/stack_protector.c newlib/libc/ssp/stack_protector.c
-index 5e9d75f0f..ac558ced3 100644
---- newlib/libc/ssp/stack_protector.c
-+++ newlib/libc/ssp/stack_protector.c
-@@ -5,6 +5,10 @@
+diff --git newlib/libc/ssp/chk_fail.c newlib/libc/ssp/chk_fail.c
+index b1f8e42a6..bed51e75e 100644
+--- newlib/libc/ssp/chk_fail.c
++++ newlib/libc/ssp/chk_fail.c
+@@ -2,12 +2,20 @@
  #include <string.h>
  #include <unistd.h>
  
@@ -928,22 +925,82 @@ index 5e9d75f0f..ac558ced3 100644
 +#include <sys/bolthur.h>
 +#endif
 +
+ void
+ __attribute__((__noreturn__))
+ __chk_fail(void)
+ {
+-  char msg[] = "*** buffer overflow detected ***: terminated\n";
+-  write (2, msg, strlen (msg));
++  #if defined(__bolthur__)
++    EARLY_STARTUP_PRINT( "r\n[FATAL] *** BUFFER OVERFLOW DETECTED ***: terminated\r\n" )
++  #else
++    char msg[] = "*** buffer overflow detected ***: terminated\n";
++    write (2, msg, strlen (msg));
++  #endif
+   raise (SIGABRT);
+   _exit (127);
+ }
+diff --git newlib/libc/ssp/stack_protector.c newlib/libc/ssp/stack_protector.c
+index 5e9d75f0f..51ac82566 100644
+--- newlib/libc/ssp/stack_protector.c
++++ newlib/libc/ssp/stack_protector.c
+@@ -5,6 +5,11 @@
+ #include <string.h>
+ #include <unistd.h>
+ 
++#if defined(__bolthur__)
++#include <inttypes.h>
++#include <sys/bolthur.h>
++#endif
++
  #if defined(__AMDGCN__) || defined(__nvptx__)
  /* Global constructors not supported on this target, yet.  */
  uintptr_t __stack_chk_guard = 0x00000aff; /* 0, 0, '\n', 255  */
-@@ -35,6 +39,12 @@ void
+@@ -31,6 +36,8 @@ __stack_chk_init (void)
+ }
+ #endif
+ 
++
++#if ! defined(__bolthur__)
+ void
  __attribute__((__noreturn__))
  __stack_chk_fail (void)
- {
-+  #if defined(__bolthur__)
-+    EARLY_STARTUP_PRINT(
-+      "\r\n[FATAL] *** STACK SMASHING DETECTED ***\r\n"
-+      "Caller PC (LR): %p\r\n", ( void* )__builtin_return_address( 0 )
-+    )
-+  #endif
-   char msg[] = "*** stack smashing detected ***: terminated\n";
-   write (2, msg, strlen (msg));
+@@ -40,6 +47,35 @@ __stack_chk_fail (void)
    raise (SIGABRT);
+   _exit (127);
+ }
++#else
++__attribute__((__noreturn__))
++void __stack_chk_fail_impl( uint32_t* caller_sp, uintptr_t caller_lr ) {
++  caller_sp -= 16;
++  uint32_t snap[ 32 ];
++  for ( int i = 0; i < 32; i++ ) {
++    snap[ i ] = caller_sp[ i ];
++  }
++  for ( int i = 0; i < 32; i++ ) {
++    EARLY_STARTUP_PRINT( "caller_sp[%d] = %#"PRIx32", __stack_chk_guard = %#"PRIxPTR"\r\n", i - 16, snap[ i ], __stack_chk_guard )
++  }
++  EARLY_STARTUP_PRINT(
++    "\r\n[FATAL] *** STACK SMASHING DETECTED ***\r\n"
++    "Caller PC (LR): %p\r\n", ( void* )caller_lr
++  )
++  raise (SIGABRT);
++  _exit (127);
++}
++
++__attribute__((naked, __noreturn__))
++void __stack_chk_fail (void)
++{
++  __asm__ __volatile__(
++    "mov r0, sp\n"
++    "mov r1, lr\n"
++    "b __stack_chk_fail_impl"
++  );
++}
++#endif
+ 
+ #ifdef __ELF__
+ void
 diff --git newlib/libc/stdio/findfp.c newlib/libc/stdio/findfp.c
 index 2cc549537..7cdae525f 100644
 --- newlib/libc/stdio/findfp.c
@@ -8855,10 +8912,10 @@ index 000000000..3d89d6cef
 \ No newline at end of file
 diff --git newlib/libc/sys/bolthur/rpc/rpc-handler.c newlib/libc/sys/bolthur/rpc/rpc-handler.c
 new file mode 100644
-index 000000000..3a8085568
+index 000000000..a6c519dc2
 --- /dev/null
 +++ newlib/libc/sys/bolthur/rpc/rpc-handler.c
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,100 @@
 +
 +/**
 + * Written by Christian Freitag <cfreitag.cf@googlemail.com>
@@ -8880,11 +8937,12 @@ index 000000000..3a8085568
 + * @param num
 + * @param origin
 + * @param data_info
-+ * @param response_info
++ * @param response_id
 + *
 + * @todo add reentrance support
 + * @todo remove __weak_symbol once finished
 + */
++
 +__weak_symbol void _bolthur_default_rpc_handler(
 +  size_t num,
 +  pid_t origin,
@@ -8896,21 +8954,20 @@ index 000000000..3a8085568
 +    // call interrupt handler
 +    if ( _bolthur_handler_interrupt[ num ] ) {
 +      _bolthur_handler_interrupt[ num ]( num, origin, data_info, response_id );
-+      //EARLY_STARTUP_PRINT( "Calling interrupt handler %d\r\n", num )
 +    }
-+    //EARLY_STARTUP_PRINT( "Skipping rest\r\n" )
-+    _syscall_rpc_cleanup();
++    // invoke rpc end
 +    _syscall_rpc_end();
++    // skip rest, should never be reached
 +    return;
 +  }
 +
 +  // handle signal
 +  if ( num >= RPC_SIGNAL_START && num <= RPC_SIGNAL_END ) {
-+    //EARLY_STARTUP_PRINT( "Raising signal %d\r\n", ( num - RPC_SIGNAL_START ) )
++    // raise signal
 +    raise( ( int )( num - RPC_SIGNAL_START ) );
-+    //EARLY_STARTUP_PRINT( "Skipping rest\r\n" )
-+    _syscall_rpc_cleanup();
++    // invoke rpc end
 +    _syscall_rpc_end();
++    // skip rest, should never be reached
 +    return;
 +  }
 +
@@ -8919,10 +8976,10 @@ index 000000000..3a8085568
 +  // check for bound callback
 +  if ( response_id ) {
 +    // try to get async callback by response id
-+    rpc_handler_t callback = bolthur_rpc_async_callback( response_id );
++    const rpc_handler_t callback = bolthur_rpc_async_callback( response_id );
 +    // handle set callback
 +    if ( callback ) {
-+      //EARLY_STARTUP_PRINT( "Calling set rpc callback for  %d\r\n", response_id )
++      // invoke callback
 +      callback( num, origin, data_info, response_id );
 +      // set flag
 +      raised = true;
@@ -8931,7 +8988,6 @@ index 000000000..3a8085568
 +
 +  // try to find matching handler
 +  if ( ! raised ) {
-+    //EARLY_STARTUP_PRINT( "Incoming rpc: %d\r\n", num )
 +    // custom handler
 +    for ( size_t idx = 0; idx < _bolthur_handler_custom_size; idx++ ) {
 +      // call handler if num is equal
@@ -8952,7 +9008,7 @@ index 000000000..3a8085568
 +  }
 +
 +  // handle no raised handler
-+  if ( !raised ) {
++  if ( ! raised ) {
 +    // FIXME: ADD SOMEHOW GENERIC VFS RETURN IF NOT RAISED
 +    EARLY_STARTUP_PRINT( "No handler for incoming rpc: %d from %d\r\n", num, getpid() )
 +  }

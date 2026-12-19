@@ -1,6 +1,6 @@
 
 - name: host-gcc-final-raspi2b_r1-arm-hosted
-  source: gcc@16.1.0
+  source: gcc@16.2.0
   use_build_dir_from: host-gcc-stage1-raspi2b_r1-arm-hosted
   dependency:
     - tmp-autoconf-gcc-2.69
